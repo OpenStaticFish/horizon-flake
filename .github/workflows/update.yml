@@ -65,13 +65,24 @@ jobs:
             exit 0
           fi
           branch="automation/horizon-update-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git switch -c "$branch"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add sources.json flake.lock
-          git commit -m "chore: update Horizon launcher and flake inputs"
-          gh auth setup-git --hostname github.com
-          git push origin "$branch"
+          base_sha="$(git rev-parse HEAD)"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" --silent \
+            -f ref="refs/heads/$branch" -f sha="$base_sha"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg branch "$branch" --arg head "$base_sha" \
+            --arg sources "$(base64 -w0 sources.json)" --arg lock "$(base64 -w0 flake.lock)" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "chore: update Horizon launcher and flake inputs"},
+                fileChanges: {additions: [
+                  {path: "sources.json", contents: $sources},
+                  {path: "flake.lock", contents: $lock}
+                ]}
+              }}
+            }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit | select(.signature.isValid) | .oid' \
+            | grep -E '^[0-9a-f]{40}$'
           gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
             --label automated-update --title "chore: update Horizon launcher and flake inputs" \
             --body "Scheduled, SHA-256-verified Horizon/Nixpkgs update. Only sources.json and flake.lock may change. The read-only Check workflow must pass before the guarded merge workflow can merge this PR."
